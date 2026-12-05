@@ -15,6 +15,7 @@ import org.apache.hadoop.mapreduce.lib.output.FileOutputFormat;
 import org.apache.hadoop.mapreduce.lib.output.SequenceFileOutputFormat;
 import org.apache.hadoop.mapreduce.lib.output.TextOutputFormat;
 
+import dsp.hw2.JobStats;
 import dsp.hw2.JoinKey;
 import dsp.hw2.JoinValue;
 import dsp.hw2.PartCounts;
@@ -26,14 +27,23 @@ This driver configures the job so Hadoop can run those classes. */
 public class PairsCountJob {
 
     public static void main(String[] args) throws Exception {
-        if (args.length < 3 || args.length > 4) {
+        if (args.length < 3 || args.length > 6) {
             throw new IllegalArgumentException(
-                    "Usage: PairsCountJob <input> <output> <stopwords> [text|sequence]");
+                    "Usage: PairsCountJob <input> <output> <stopwords> [text|sequence] [agg|noagg] [reducers]");
         }
-        String inputFormat = args.length == 4 ? args[3] : "text";
+        String inputFormat = args.length >= 4 ? args[3] : "text";
         if (!"text".equals(inputFormat) && !"sequence".equals(inputFormat)) {
             throw new IllegalArgumentException("Input format must be text or sequence");
         }
+        // agg runs the combiners of jobs 1 and 2, noagg sends every map output record to the reducers
+        String aggregation = args.length >= 5 ? args[4] : "agg";
+        if (!"agg".equals(aggregation) && !"noagg".equals(aggregation)) {
+            throw new IllegalArgumentException("Local aggregation must be agg or noagg");
+        }
+        boolean localAggregation = "agg".equals(aggregation);
+        // number of reducers for jobs 1-3; when not given, jobs 1 and 2 keep the cluster default and job 3 uses 4
+        Integer reducers = args.length == 6 ? Integer.valueOf(args[5]) : null;
+        JobStats stats = new JobStats();
 
         Configuration conf = new Configuration();
 
@@ -50,8 +60,13 @@ public class PairsCountJob {
         job.setInputFormatClass("sequence".equals(inputFormat)
                 ? SequenceFileInputFormat.class : TextInputFormat.class);
         job.setMapperClass(PairsCountMapper.class);
-        job.setCombinerClass(PairsCountReducer.class);
+        if (localAggregation) {
+            job.setCombinerClass(PairsCountReducer.class);
+        }
         job.setReducerClass(PairsCountReducer.class);
+        if (reducers != null) {
+            job.setNumReduceTasks(reducers);
+        }
 
         job.setMapOutputKeyClass(Text.class);
         job.setMapOutputValueClass(PartCounts.class);
@@ -67,6 +82,7 @@ public class PairsCountJob {
         if (!job.waitForCompletion(true)) {
             throw new Exception("Job 1 (pairs count) failed");
         }
+        stats.add("1-count", job);
         long totalInstances = job.getCounters()
                 .findCounter(PairsCountMapper.Counters.N_TOTAL)
                 .getValue();
@@ -81,8 +97,13 @@ public class PairsCountJob {
         statsJob.setInputFormatClass(SequenceFileInputFormat.class);
 
         statsJob.setMapperClass(PairsRStatsMapper.class);
-        statsJob.setCombinerClass(PairsRStatsReducer.class);
+        if (localAggregation) {
+            statsJob.setCombinerClass(PairsRStatsReducer.class);
+        }
         statsJob.setReducerClass(PairsRStatsReducer.class);
+        if (reducers != null) {
+            statsJob.setNumReduceTasks(reducers);
+        }
 
         statsJob.setMapOutputKeyClass(LongWritable.class);
         statsJob.setMapOutputValueClass(RStats.class);
@@ -96,6 +117,7 @@ public class PairsCountJob {
         if (!statsJob.waitForCompletion(true)) {
             throw new Exception("Job 2 (stats) failed");
         }
+        stats.add("2-rstats", statsJob);
 
         //for job 3:
         Job joinJob = Job.getInstance(conf, "pairs-join");
@@ -115,7 +137,7 @@ public class PairsCountJob {
         joinJob.setSortComparatorClass(JoinKey.SortComparator.class);
         joinJob.setGroupingComparatorClass(JoinKey.GroupingComparator.class);
         joinJob.setReducerClass(ProbabilityJoinReducer.class);
-        joinJob.setNumReduceTasks(4);
+        joinJob.setNumReduceTasks(reducers != null ? reducers : 4);
 
         joinJob.setOutputKeyClass(Text.class);
         joinJob.setOutputValueClass(DoubleWritable.class);
@@ -136,6 +158,7 @@ public class PairsCountJob {
             }
             throw new Exception("Job 3 (join) failed");
         }
+        stats.add("3-join", joinJob);
 
 // Job 4: sort and write the final pairs output
         Job sortJob = Job.getInstance(conf, "pairs-sort");
@@ -159,6 +182,9 @@ public class PairsCountJob {
         if (!sortJob.waitForCompletion(true)) {
             throw new Exception("Job 4 (sort) failed");
         }
+        stats.add("4-sort", sortJob);
+
+        stats.write(new Path(args[1] + "-stats/pairs-" + aggregation + ".tsv"), conf);
 
     }
 }
