@@ -54,6 +54,8 @@ The final argument specifies 7 core instances; EMR also creates 1 primary instan
 
 The output is stored in the AWS S3 bucket `rahaf-dsp-hw2-2026`.
 
+[Open the HW2 output folder in Amazon S3](https://us-east-1.console.aws.amazon.com/s3/buckets/rahaf-dsp-hw2-2026?region=us-east-1&prefix=hw2/&tab=objects)
+
 The aggregation run is stored under:
 
 `s3://rahaf-dsp-hw2-2026/hw2/pairs-stripes-full-both/72368930-33de-46e2-97bc-3ec27f0d5779/`
